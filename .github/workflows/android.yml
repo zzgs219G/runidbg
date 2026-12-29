@@ -73,10 +73,16 @@ jobs:
             echo "BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android=--target=aarch64-linux-android${ANDROID_API} --sysroot=${toolchain}/../sysroot"
           } >> "$GITHUB_ENV"
 
+      - name: Install libclang for rquickjs bindgen
+        run: sudo apt-get update && sudo apt-get install -y libclang-dev
+
       - name: Build release binary
         shell: bash
         run: |
           set -euo pipefail
+          # rquickjs-sys 0.9 没有预生成 aarch64-linux-android 的绑定，打开 bindgen 现场生成
+          sed -i 's|rquickjs = { version = "0.9", optional = true }|rquickjs = { version = "0.9", optional = true, features = ["bindgen"] }|' Cargo.toml
+          grep -n 'rquickjs = ' Cargo.toml
           cargo build --release --target "$TARGET" \
             --no-default-features --features "js,rpc,mcp,apk,ui" \
             --bin runidbg-cli
