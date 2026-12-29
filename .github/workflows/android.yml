@@ -1,0 +1,118 @@
+# Android (Termux) 构建 —— 上游只发 glibc 动态链接的 linux-arm64 包，
+# Termux 是 bionic，直接跑会报 "required file not found"。这里用 NDK 交叉编译
+# 出 aarch64-linux-android 原生单文件，并挂到 fork 的 Release。
+#
+# features 说明：关掉 dynarmic / kvm / hypervisor（依赖 C++ JIT 或宿主虚拟化），
+# 保留 unicorn 2.1 + QuickJS + RPC + MCP + APK + UI，Trace/Hook/GDB 全在。
+name: Android (Termux)
+
+run-name: Android (Termux) ${{ inputs.tag || 'main' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "版本标签（如 v0.7.0）；留空用 main HEAD"
+        required: false
+        type: string
+        default: "v0.7.0"
+
+permissions:
+  contents: write
+
+env:
+  TARGET: aarch64-linux-android
+  ANDROID_API: "24"
+
+jobs:
+  build:
+    name: "Android (Termux) ${{ inputs.tag }}"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout fork
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Install Rust target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ env.TARGET }}
+
+      - name: Configure NDK toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          [ -n "${ANDROID_NDK_HOME:-}" ] && [ -d "$ANDROID_NDK_HOME" ] || {
+            echo "::error::ANDROID_NDK_HOME 未设置或不存在"
+            exit 1
+          }
+          toolchain="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          clang="$toolchain/aarch64-linux-android${ANDROID_API}-clang"
+          clangxx="$toolchain/aarch64-linux-android${ANDROID_API}-clang++"
+          [ -x "$clang" ] || { echo "::error::找不到 $clang"; exit 1; }
+          printf '[target.aarch64-linux-android]\nlinker = "%s"\n' "$clang" >> ~/.cargo/config.toml
+          {
+            echo "CC_aarch64_linux_android=$clang"
+            echo "CXX_aarch64_linux_android=$clangxx"
+            echo "AR_aarch64_linux_android=$toolchain/llvm-ar"
+            echo "RANLIB_aarch64_linux_android=$toolchain/llvm-ranlib"
+            echo "CMAKE_C_COMPILER=$clang"
+            echo "CMAKE_CXX_COMPILER=$clangxx"
+            echo "CMAKE_SYSTEM_NAME=Android"
+            echo "CMAKE_ANDROID_API=$ANDROID_API"
+            echo "CMAKE_ANDROID_ARCH_ABI=arm64-v8a"
+          } >> "$GITHUB_ENV"
+
+      - name: Build release binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release --target "$TARGET" \
+            --no-default-features --features "js,rpc,mcp,apk,ui" \
+            --bin runidbg-cli
+
+      - name: Package
+        id: pkg
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag || 'main' }}
+        run: |
+          set -euo pipefail
+          bin="target/${TARGET}/release/runidbg-cli"
+          [ -f "$bin" ] || { echo "::error::构建产物不存在：$bin"; exit 1; }
+          stage="dist/runidbg-${TARGET}"
+          rm -rf "$stage" && mkdir -p "$stage" dist
+          cp "$bin" "$stage/runidbg-cli"
+          "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" "$stage/runidbg-cli" 2>/dev/null || true
+          cp LICENSE README.md README_EN.md "$stage/"
+          archive="dist/runidbg-${TAG}-${TARGET}.tar.gz"
+          tar -C dist -czf "$archive" "runidbg-${TARGET}"
+          sha256sum "$archive" > "${archive}.sha256"
+          echo "archive=$archive" >> "$GITHUB_OUTPUT"
+          ls -lh dist/
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: runidbg-${{ inputs.tag }}-${{ env.TARGET }}
+          path: |
+            dist/*.tar.gz
+            dist/*.sha256
+
+      - name: Attach to GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || 'main' }}
+          ARCHIVE: ${{ steps.pkg.outputs.archive }}
+        run: |
+          set -euo pipefail
+          rel="termux-${TAG}"
+          if ! gh release view "$rel" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$rel" --repo "$GITHUB_REPOSITORY" --title "$rel" \
+              --notes "Android (Termux) build of runidbg $TAG"
+          fi
+          gh release upload "$rel" "$ARCHIVE" "${ARCHIVE}.sha256" --clobber --repo "$GITHUB_REPOSITORY"
+          echo "attached ${ARCHIVE} to release $rel"
