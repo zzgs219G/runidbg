@@ -56,11 +56,7 @@ jobs:
           # Unicorn 的 CMakeLists 靠 ANDROID_ABI 变量判断是不是 Android 交叉编译；
           # 不设它就会按宿主机 x86_64 加 -mcx16，NDK clang 直接报错。
           # unicorn-engine-sys 的 build.rs 不会传 ANDROID_ABI，只能靠 toolchain 文件注入。
-          cat > /tmp/android-abi.cmake <<'EOF'
-set(ANDROID_ABI "arm64-v8a" CACHE STRING "Android ABI" FORCE)
-set(CMAKE_SYSTEM_NAME Android)
-set(CMAKE_SYSTEM_PROCESSOR aarch64)
-EOF
+          printf 'set(ANDROID_ABI "arm64-v8a" CACHE STRING "Android ABI" FORCE)\nset(CMAKE_SYSTEM_NAME Android)\nset(CMAKE_SYSTEM_PROCESSOR aarch64)\n' > /tmp/android-abi.cmake
           {
             echo "CMAKE_TOOLCHAIN_FILE_aarch64_linux_android=/tmp/android-abi.cmake"
             echo "CC_aarch64_linux_android=$clang"
